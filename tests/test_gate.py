@@ -162,6 +162,7 @@ def with_gate(keys, body):
             await body(api, port)
         finally:
             srv.close()
+            await srv.wait_closed()
     asyncio.run(go())
 
 

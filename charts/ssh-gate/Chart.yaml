@@ -4,7 +4,8 @@ description: An SSH front door that decides nothing; every key, login and channe
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
-license: Apache-2.0
+annotations:
+  artifacthub.io/license: Apache-2.0
 home: https://github.com/pulzar-net/ssh-gate
 sources:
   - https://github.com/pulzar-net/ssh-gate

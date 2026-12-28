@@ -48,7 +48,7 @@ jobs:
             -e DECISION_URL=http://127.0.0.1:9/gate -e DECISION_AUTH=token -e DECISION_TOKEN=ci \
             -e HOST_KEY_GENERATE=true -e PUBLIC_HOST=ssh.example.com ssh-gate:ci
           for i in $(seq 30); do curl -fsS http://127.0.0.1:2223/health && break; sleep 1; done
-          ssh-keyscan -p 2222 -t ed25519 127.0.0.1 | grep -q ssh-ed25519
+          ssh-keyscan -p 2222 -t ed25519 127.0.0.1 | grep ssh-ed25519 >/dev/null
           ssh-keygen -t ed25519 -N '' -q -f "$RUNNER_TEMP/k"
           set +e
           out=$(ssh -F /dev/null -p 2222 -i "$RUNNER_TEMP/k" -o IdentitiesOnly=yes -o IdentityAgent=none \
@@ -58,9 +58,9 @@ jobs:
           set -e
           echo "$out"
           test "$rc" -eq 255
-          echo "$out" | grep -q 'Permission denied'
+          echo "$out" | grep 'Permission denied' >/dev/null
           docker logs gate
-          docker logs gate | grep -q 'host key ssh-ed25519 SHA256:'
+          docker logs gate 2>&1 | grep 'host key ssh-ed25519 SHA256:' >/dev/null
 
   # The chart: lint, schema, the refusals, the generated key, and an install
   # on kind that serves SSH and keeps its host key across an upgrade.
@@ -128,7 +128,7 @@ jobs:
           helm upgrade gate "$CHART" "${values[@]}" --wait --timeout 3m
           test "$before" = "$(key)" || { echo 'the host key changed on upgrade'; exit 1; }
           kubectl port-forward svc/gate-ssh-gate 2222:22 >/dev/null 2>&1 &
-          for i in $(seq 20); do ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | grep -q ssh-ed25519 && break; sleep 1; done
+          for i in $(seq 20); do ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | grep ssh-ed25519 >/dev/null && break; sleep 1; done
           served=$(ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | ssh-keygen -lf - | awk '{print $2}')
           echo "$before" | base64 -d > "$RUNNER_TEMP/host_key"
           chmod 600 "$RUNNER_TEMP/host_key"

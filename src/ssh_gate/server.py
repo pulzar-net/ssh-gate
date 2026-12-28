@@ -725,10 +725,23 @@ class Tunnel(asyncssh.SSHTCPSession):
         self.tasks = [asyncio.ensure_future(self._to_client()),
                       asyncio.ensure_future(self._to_relay())]
 
+    # After the client's side is gone, how long the far end has to close.
+    LINGER = 5
+
     def connection_lost(self, exc):
         self.door.channels.discard(self)
         self.door.idle_since = time.monotonic()
         self.outbox.put_nowait(frames.control({'close': True}))
+        asyncio.ensure_future(self._finish())
+
+    async def _finish(self):
+        try:
+            await asyncio.wait_for(asyncio.shield(self.tasks[1]), self.LINGER)
+        except Exception:                       # noqa: BLE001 -- closing regardless
+            pass
+        await self.relay.close()
+        for task in self.tasks:
+            task.cancel()
 
     def data_received(self, data, datatype):
         self.outbox.put_nowait(frames.data(data))
@@ -738,8 +751,10 @@ class Tunnel(asyncssh.SSHTCPSession):
             self.paused = True
 
     def eof_received(self):
+        # A half close: the client sends no more, and what the far end still
+        # sends back is read until it closes.
         self.outbox.put_nowait(frames.control({'close': True}))
-        return False
+        return True
 
     def pause_writing(self):
         self.writable.clear()
@@ -766,8 +781,11 @@ class Tunnel(asyncssh.SSHTCPSession):
                 self.chan.close()
             except Exception:                   # noqa: BLE001 -- already closed
                 pass
+            await self.relay.close()
 
     async def _to_relay(self):
+        """Towards the far end, until the client is done; the relay stays
+        open for the answer, and _to_client closes it."""
         try:
             while True:
                 message = await self.outbox.get()
@@ -781,8 +799,6 @@ class Tunnel(asyncssh.SSHTCPSession):
                     return
         except Exception:                       # noqa: BLE001 -- the relay ended
             pass
-        finally:
-            await self.relay.close()
 
 
 # ── serving ──────────────────────────────────────────────────────────────────

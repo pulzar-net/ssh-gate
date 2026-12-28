@@ -112,6 +112,7 @@ def test_openssh_through_the_gate(tmp_path):
             assert {c['gateway'] for c in decision.channels} == {'gw-north', 'gw-lake'}
         finally:
             srv.close()
+            await srv.wait_closed()
             await runner.cleanup()
 
     asyncio.run(go())
