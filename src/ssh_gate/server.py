@@ -54,7 +54,7 @@ from asyncssh.connection import SSHServerConnection
 
 from . import frames
 from .hostkeys import fingerprint
-from .picker import ENTER, LEAVE, Picker, gateway_id
+from .picker import ENTER, LEAVE, Picker, gateway_id, printable
 from .proof import SIGNATURE_ALGS, signed_with
 
 log = logging.getLogger('ssh_gate')
@@ -205,6 +205,12 @@ async def _validate_and_keep(self, username, key_data, msg, signature):
 SSHServerConnection.validate_public_key = _validate_and_keep
 
 
+def _refused(code, reason):
+    """A channel refusal whose reason, shown by the client, may carry the
+    decision service's text: printable only."""
+    return asyncssh.ChannelOpenError(code, printable(reason, keep=''))
+
+
 # ── a connection ─────────────────────────────────────────────────────────────
 
 class Door(asyncssh.SSHServer):
@@ -311,12 +317,12 @@ class Door(asyncssh.SSHServer):
     async def _tunnel(self, host, port):
         state, message = await asyncio.shield(self.registered)
         if state == 'refused':
-            raise asyncssh.ChannelOpenError(asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED, message)
+            raise _refused(asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED, message)
         if state == 'pending':
             # `ssh -J` shows nothing but this refusal, and exits on it: the
             # link goes in it, and approving it lets the next connection in.
             url = (self.approval or {}).get('url')
-            raise asyncssh.ChannelOpenError(
+            raise _refused(
                 asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED,
                 f'Approve this key in your browser, then connect again: {url}' if url
                 else 'This connection is waiting for an approval.')
@@ -338,7 +344,7 @@ class Door(asyncssh.SSHServer):
             raise
         if kind != frames.CONTROL or not payload.get('ready'):
             await relay.close()
-            raise asyncssh.ChannelOpenError(
+            raise _refused(
                 asyncssh.OPEN_CONNECT_FAILED,
                 (payload.get('error') if kind == frames.CONTROL else None)
                 or 'The tunnel did not open.')
@@ -455,7 +461,7 @@ class Door(asyncssh.SSHServer):
         log.info('ending %s: %s', self.connection, message)
         for channel in list(self.channels):
             channel.say(message + '\n')
-        self.conn.disconnect(asyncssh.DISC_BY_APPLICATION, message)
+        self.conn.disconnect(asyncssh.DISC_BY_APPLICATION, printable(message, keep=''))
 
     async def _close(self, reason):
         try:
@@ -562,7 +568,10 @@ class Channel(asyncssh.SSHServerSession):
 
     def say(self, text):
         """A line from the front door, on stderr: never mixed into a
-        command's output, and shown however the client was run."""
+        command's output, and shown however the client was run. Names and
+        messages in it come from the decision service, so anything a
+        terminal would act on is dropped first."""
+        text = printable(text)
         try:
             self.chan.write_stderr((text.replace('\n', '\r\n') if self.pty else text).encode())
         except Exception:                       # noqa: BLE001 -- the channel is closing
@@ -576,7 +585,8 @@ class Channel(asyncssh.SSHServerSession):
             if refusal:
                 self.say(refusal + '\n')
                 self.chan.exit(1)
-                self.door.conn.disconnect(asyncssh.DISC_BY_APPLICATION, refusal)
+                self.door.conn.disconnect(asyncssh.DISC_BY_APPLICATION,
+                                          printable(refusal, keep=''))
                 return
             gateway = gateway_id(self.door.gateway)
             if gateway:

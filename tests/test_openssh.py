@@ -87,6 +87,12 @@ def test_openssh_through_the_gate(tmp_path):
             assert b'https://console.example/approve#one-time' in err, err
             assert b'Approved.' in err and out == b'gw-north ran hostname\n', (rc, out, err)
 
+            # A gateway name and an error with escapes in them: printed, but
+            # with nothing a terminal would act on.
+            rc, out, err = await ssh(port, key, 'pending-evil@127.0.0.1', 'id')
+            assert rc == 255 and b'Evil[2J barn' in err and b'Gone[2J away' in err, (rc, err)
+            assert b'\x1b' not in err and b'\x07' not in err, err
+
             # A user name that names no gateway, and no terminal for the list.
             rc, out, err = await ssh(port, key, 'nobody@127.0.0.1', 'ls')
             assert rc == 2 and b'No gateway is named nobody.' in err, (rc, err)
@@ -109,7 +115,7 @@ def test_openssh_through_the_gate(tmp_path):
             assert decision.calls and all(ip == '127.0.0.1' for _, _, ip in decision.calls)
             approved = [c for c, v in decision.connections.items() if v['state'] == 'approved']
             assert set(approved) <= set(decision.closed), (approved, decision.closed)
-            assert {c['gateway'] for c in decision.channels} == {'gw-north', 'gw-lake'}
+            assert {c['gateway'] for c in decision.channels} == {'gw-north', 'gw-lake', 'gw-evil'}
         finally:
             srv.close()
             await srv.wait_closed()

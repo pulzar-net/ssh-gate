@@ -111,3 +111,10 @@ def test_request_parser_refuses_junk():
     for bad in (b'', b'\x32', b'\x33' + b'\x00' * 20, b'\x32\x00\x00\x00\xff'):
         with pytest.raises(ProofRefused):
             parse_request(bad)
+
+
+def test_printable():
+    from ssh_gate.picker import printable
+    assert printable('a\x1b[2Jb\x07c\x9bd\u200be\n\tf') == 'a[2Jbcde\n\tf'
+    assert printable('line\nnext', keep='') == 'linenext'
+    assert printable(None) == '' and printable(42) == '42'

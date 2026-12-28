@@ -18,7 +18,10 @@ from ssh_gate.proof import ProofRefused, verify_userauth
 
 CLIENT_ID, CLIENT_SECRET = 'ssh-gate', 'test-secret'
 GATEWAYS = {'north': {'id': 'gw-north', 'name': 'North barn'},
-            'lake': {'id': 'gw-lake', 'name': 'Lake house'}}
+            'lake': {'id': 'gw-lake', 'name': 'Lake house'},
+            # Named by somebody who wants to write to other people's terminals.
+            'evil': {'id': 'gw-evil', 'name': 'Evil\x1b[2J\x07 barn'}}
+ESCAPED_ERROR = 'Gone\x1b[2J\x07 away\x1b]0;pwned\x07'
 
 
 class Decision:
@@ -136,7 +139,9 @@ class Decision:
         _, body = frames.parse(first.data)
         spec = frames.open_spec(body.get('open'))
         self.channels.append({**spec, 'gateway': body.get('gateway')})
-        if spec['kind'] == 'exec':
+        if body.get('gateway') == 'gw-evil':
+            await ws.send_bytes(frames.control({'error': ESCAPED_ERROR}))
+        elif spec['kind'] == 'exec':
             await ws.send_bytes(frames.data(
                 f'{body.get("gateway")} ran {spec["command"]}\n'.encode()))
             await ws.send_bytes(frames.stderr(b'a line on stderr\n'))

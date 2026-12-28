@@ -50,8 +50,9 @@ class FakeRelay:
         kind, payload = frames.parse(message)
         if kind == frames.CONTROL and 'tunnel' in payload:
             ok = payload['tunnel'] == {'host': 'plc-1', 'port': 22}
-            await self.incoming.put(frames.control(
-                {'ready': True} if ok else {'error': 'Nothing named that you can reach.'}))
+            error = ('Nothing\x1b[2J named\x07 that' if payload['tunnel']['host'] == 'evil'
+                     else 'Nothing named that you can reach.')
+            await self.incoming.put(frames.control({'ready': True} if ok else {'error': error}))
         elif kind == frames.DATA:
             await self.incoming.put(frames.data(payload.upper()))
         elif payload.get('close'):
@@ -204,6 +205,9 @@ def test_tunnels(keys):
                 'tunnel': {'host': 'plc-1', 'port': 22}}
             with pytest.raises(asyncssh.ChannelOpenError, match='Nothing named that'):
                 await conn.open_connection('plc-1', 2222)
+            with pytest.raises(asyncssh.ChannelOpenError) as e:
+                await conn.open_connection('evil', 22)
+            assert e.value.reason == 'Nothing[2J named that', repr(e.value.reason)
         api.state = 'pending'
         async with asyncssh.connect('127.0.0.1', port, known_hosts=None, username='tech',
                                     client_keys=[keys['user']], agent_path=None) as conn:
@@ -303,3 +307,22 @@ def test_the_proof_wrapper_still_fits_asyncssh():
     source = open(sys.modules['asyncssh.connection'].__file__).read()
     assert 'self._session_id = ' in source and 'self._owner' in source
     assert 'key.verify(String(self._session_id) + msg, signature)' in source
+
+
+class _Chan:
+    def __init__(self):
+        self.stderr = b''
+
+    def write_stderr(self, data):
+        self.stderr += data
+
+
+def test_say_drops_what_a_terminal_would_act_on():
+    """Gateway names and the decision service's messages reach say(): an
+    escape, a bell or an OSC title in one is dropped, newlines kept."""
+    for pty, newline in ((None, b'\n'), ({'term': 'xterm', 'cols': 80, 'rows': 24}, b'\r\n')):
+        channel = server.Channel(door=None)
+        channel.chan, channel.pty = _Chan(), pty
+        channel.say('Approve for Evil\x1b[2J\x07 barn\x1b]0;pwned\x07\u202e.\n\tdone\n')
+        assert channel.chan.stderr == (b'Approve for Evil[2J barn]0;pwned.' + newline
+                                       + b'\tdone' + newline), channel.chan.stderr

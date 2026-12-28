@@ -28,14 +28,24 @@ def gateway_id(gateway):
     return (gateway or {}).get('id') or (gateway or {}).get('eui')
 
 
+def printable(text, keep='\n\t'):
+    """`text` with nothing a terminal would act on: every control, format and
+    unassigned character (Unicode category C) dropped, except those in `keep`.
+
+    Gateway names and the decision service's messages are written by other
+    people; an escape in one must not reach somebody's terminal as one.
+    """
+    return ''.join(c for c in str(text if text is not None else '')
+                   if c in keep or unicodedata.category(c)[0] != 'C')
+
+
 def _clean(text, width):
     """`text` with nothing a terminal would act on, cut to `width` columns.
 
     Names are typed by the people who own the gateways; a name with an escape
     in it must not reach somebody else's terminal as one.
     """
-    out = ''.join(c for c in str(text or '') if unicodedata.category(c)[0] != 'C')
-    return out[:max(0, width)]
+    return printable(text or '', keep='')[:max(0, width)]
 
 
 class Picker:
