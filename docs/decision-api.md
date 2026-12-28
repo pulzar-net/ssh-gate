@@ -181,10 +181,10 @@ From you: data and stderr frames, then `{"exit": <status>}`, or
 `{"error": "<said to the person>"}` to end it with exit status 255. Close the
 socket after either.
 
-How you reach the gateway is yours. In Pulzr's deployment the decision
-service hands the channel to gateway-link, which opens its own SSH
-connection with a short-lived certificate for that gateway alone; the gate
-never holds a gateway credential.
+How you reach the gateway is yours. One way: the decision service hands
+the channel to a relay that opens its own SSH connection with a short-lived
+certificate for that gateway alone, so the gate never holds a gateway
+credential.
 
 ## 7. WebSocket `/connections/{id}/tunnel`
 
