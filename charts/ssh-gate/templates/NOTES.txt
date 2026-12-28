@@ -1,0 +1,9 @@
+ssh-gate is listening on {{ .Values.service.type }} service {{ include "ssh-gate.fullname" . }}, port {{ .Values.service.port }}.
+
+People connect with:
+
+  ssh <gateway>@{{ .Values.publicHost }}
+  ssh -J {{ .Values.publicHost }} <device>
+
+Point {{ .Values.publicHost }} at the service's address. The host key's fingerprint is in the pod log
+("host key ssh-ed25519 SHA256:...") for people who check it.

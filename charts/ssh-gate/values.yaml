@@ -1,0 +1,106 @@
+# What people type after `ssh`. Shown in the lines the gate prints.
+publicHost: ssh.example.com
+
+# The decision service: docs/decision-api.md. Required.
+decision:
+  # Base URL of the API, e.g. http://decision.my-namespace.svc:8080/internal/ssh-gate
+  url: ""
+  # How the gate authenticates to it: oidc (client credentials) or token.
+  auth: oidc
+  # PEM bundle to trust for an https decision service or OIDC provider with a
+  # private CA: a Secret name and key, mounted read-only.
+  caSecret: ""
+  caSecretKey: ca.crt
+
+# DECISION_AUTH=oidc: the gate's own client at any OpenID Connect provider.
+oidc:
+  # Either the issuer (its token endpoint is discovered) or the token URL.
+  issuer: ""
+  tokenUrl: ""
+  clientId: ssh-gate
+  scope: ""
+  audience: ""
+  # The client secret: a Secret of yours (recommended), or a value here.
+  existingSecret: ""
+  existingSecretKey: client-secret
+  clientSecret: ""
+
+# DECISION_AUTH=token: a static bearer token.
+token:
+  existingSecret: ""
+  existingSecretKey: token
+  value: ""
+
+# The SSH host key. Never in the image.
+hostKey:
+  # A Secret of yours holding an OpenSSH or PKCS#8 private key.
+  existingSecret: ""
+  existingSecretKey: ssh_host_ed25519_key
+  # Otherwise the chart makes an Ed25519 key once, in <release>-host-key, and
+  # keeps it across upgrades and uninstalls so clients never see it change.
+  generate: true
+
+image:
+  repository: ghcr.io/pulzar-net/ssh-gate
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+# Any other setting from the README, as strings, e.g.
+#   RECHECK_SECONDS: "30"
+#   MAX_UNAUTH_PER_IP: "4"
+env: {}
+
+service:
+  type: LoadBalancer
+  port: 22
+  # Local keeps the client's address, which the per-address limits and the
+  # decision service's records depend on.
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges: []
+  annotations: {}
+
+serviceAccount:
+  create: true
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10017
+  runAsGroup: 10017
+  fsGroup: 10017
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Egress only to DNS and the decision service (and the OIDC provider), when
+# your cluster enforces NetworkPolicy. List them as NetworkPolicy peers.
+networkPolicy:
+  enabled: false
+  egress: []
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,159 @@
+{{- $url := required "decision.url is the decision service's base URL" .Values.decision.url }}
+{{- $auth := .Values.decision.auth }}
+{{- if not (has $auth (list "oidc" "token")) }}
+{{- fail "decision.auth is oidc or token" }}
+{{- end }}
+{{- if and (eq $auth "oidc") (not (or .Values.oidc.issuer .Values.oidc.tokenUrl)) }}
+{{- fail "decision.auth=oidc needs oidc.issuer or oidc.tokenUrl" }}
+{{- end }}
+{{- if and (eq $auth "oidc") (not (or .Values.oidc.existingSecret .Values.oidc.clientSecret)) }}
+{{- fail "decision.auth=oidc needs oidc.existingSecret or oidc.clientSecret" }}
+{{- end }}
+{{- if and (eq $auth "token") (not (or .Values.token.existingSecret .Values.token.value)) }}
+{{- fail "decision.auth=token needs token.existingSecret or token.value" }}
+{{- end }}
+{{- if and (not .Values.hostKey.existingSecret) (not .Values.hostKey.generate) }}
+{{- fail "hostKey.existingSecret, or hostKey.generate=true" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ssh-gate.fullname" . }}
+  labels:
+    {{- include "ssh-gate.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "ssh-gate.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ssh-gate.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # A changed inline secret rolls the pods.
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ssh-gate.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # SSH sessions last; give them a moment to end on a rollout.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: ssh-gate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: ssh
+              containerPort: 2222
+              protocol: TCP
+            - name: health
+              containerPort: 2223
+              protocol: TCP
+          env:
+            - name: DECISION_URL
+              value: {{ $url | quote }}
+            - name: DECISION_AUTH
+              value: {{ $auth | quote }}
+            - name: PUBLIC_HOST
+              value: {{ .Values.publicHost | quote }}
+            - name: HOST_KEY_FILES
+              value: /etc/ssh-gate/host-key/{{ include "ssh-gate.hostKeyKey" . }}
+            {{- if eq $auth "oidc" }}
+            {{- with .Values.oidc.issuer }}
+            - name: OIDC_ISSUER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.tokenUrl }}
+            - name: OIDC_TOKEN_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.oidc.clientId | quote }}
+            {{- with .Values.oidc.scope }}
+            - name: OIDC_SCOPE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.oidc.audience }}
+            - name: OIDC_AUDIENCE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.oidc.existingSecret | default (include "ssh-gate.fullname" .) }}
+                  key: {{ ternary .Values.oidc.existingSecretKey "client-secret" (not (empty .Values.oidc.existingSecret)) }}
+            {{- else }}
+            - name: DECISION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.token.existingSecret | default (include "ssh-gate.fullname" .) }}
+                  key: {{ ternary .Values.token.existingSecretKey "token" (not (empty .Values.token.existingSecret)) }}
+            {{- end }}
+            {{- if .Values.decision.caSecret }}
+            - name: DECISION_CA_FILE
+              value: /etc/ssh-gate/ca/{{ .Values.decision.caSecretKey }}
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/ssh-gate/ca/{{ .Values.decision.caSecretKey }}
+            {{- end }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: health
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: host-key
+              mountPath: /etc/ssh-gate/host-key
+              readOnly: true
+            {{- if .Values.decision.caSecret }}
+            - name: ca
+              mountPath: /etc/ssh-gate/ca
+              readOnly: true
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: host-key
+          secret:
+            secretName: {{ include "ssh-gate.hostKeySecret" . }}
+            defaultMode: 0440
+        {{- if .Values.decision.caSecret }}
+        - name: ca
+          secret:
+            secretName: {{ .Values.decision.caSecret }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

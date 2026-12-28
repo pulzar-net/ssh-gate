@@ -1,0 +1,11 @@
+apiVersion: v2
+name: ssh-gate
+description: An SSH front door that decides nothing; every key, login and channel is a decision service's answer
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+license: Apache-2.0
+home: https://github.com/pulzar-net/ssh-gate
+sources:
+  - https://github.com/pulzar-net/ssh-gate
+keywords: [ssh, bastion, jump-host, remote-access]

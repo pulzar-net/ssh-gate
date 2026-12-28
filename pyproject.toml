@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ssh-gate"
+version = "0.1.0"
+description = "An SSH front door that decides nothing: keys, logins, approvals and channels are a decision service's answers"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Joseph Telaak", email = "joseph@pulzr.net" }]
+requires-python = ">=3.11"
+keywords = ["ssh", "bastion", "jump-host", "remote-access", "zero-trust"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Networking",
+    "Topic :: Security",
+]
+dependencies = [
+    # Pinned exactly: server.py wraps one method of asyncssh's server
+    # connection to keep the login's signature, and tests/test_gate.py fails
+    # if a new version moves what that relies on.
+    "asyncssh==2.24.2",
+    "cryptography>=46",
+    "websockets>=14,<17",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "aiohttp>=3.9"]
+
+[project.scripts]
+ssh-gate = "ssh_gate.__main__:main"
+
+[project.urls]
+Source = "https://github.com/pulzar-net/ssh-gate"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

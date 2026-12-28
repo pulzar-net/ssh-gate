@@ -1,0 +1,80 @@
+# A version tag (v0.1.0) publishes the image as ghcr.io/pulzar-net/ssh-gate:0.1.0
+# and :latest, the chart as oci://ghcr.io/pulzar-net/charts/ssh-gate 0.1.0,
+# and a GitHub release. The tag must match pyproject.toml's version and the
+# chart's version and appVersion; CI has already tested the commit.
+# Run it by hand with a tag to publish one again.
+
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag to publish (v0.1.0)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: The tag matches the versions
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          grep -qx "version = \"$v\"" pyproject.toml
+          grep -qx "version: $v" charts/ssh-gate/Chart.yaml
+          grep -qx "appVersion: \"$v\"" charts/ssh-gate/Chart.yaml
+          grep -qx "__version__ = '$v'" src/ssh_gate/__init__.py
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ghcr.io/pulzar-net/ssh-gate:${{ env.VERSION }}
+            ghcr.io/pulzar-net/ssh-gate:latest
+      - uses: azure/setup-helm@v4
+      - name: Chart
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package charts/ssh-gate -d "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/ssh-gate-${VERSION}.tgz" oci://ghcr.io/pulzar-net/charts
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="${RUNNER_TEMP}/notes.md"
+          git fetch -q --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          : > "${notes}"
+          if [ "$(git cat-file -t "refs/tags/${TAG}")" = tag ]; then
+            git cat-file tag "refs/tags/${TAG}" | sed '1,/^$/d; /^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d' > "${notes}"
+          fi
+          if ! awk -v t="${TAG}" 'NF && $0 != t { f = 1 } END { exit !f }' "${notes}"; then
+            gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="${TAG}" -q .body > "${notes}"
+          fi
+          gh release create "${TAG}" "$RUNNER_TEMP/ssh-gate-${VERSION}.tgz" --repo "${GITHUB_REPOSITORY}" \
+            --title "${TAG}" --notes-file "${notes}" --verify-tag

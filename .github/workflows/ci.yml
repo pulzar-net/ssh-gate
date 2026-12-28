@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # The unit tests, and OpenSSH's own ssh through the gate to a decision
+  # service written from docs/decision-api.md (tests/test_openssh.py).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e '.[test]'
+      # -rs and the version check: a skipped OpenSSH test would be a silent pass.
+      - run: ssh -V && pytest -v -rs
+
+  # The image as people run it: no key baked in, a refusal without a decision
+  # service, and a server that answers SSH and /health.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t ssh-gate:ci .
+      - name: No host key in the image
+        run: test -z "$(docker run --rm --entrypoint sh ssh-gate:ci -c 'ls -A /etc/ssh-gate')"
+      - name: No decision service, no start
+        run: |
+          set +e
+          docker run --rm ssh-gate:ci
+          test $? -eq 2
+      - name: Serves SSH with a generated key and refuses an unknown one
+        run: |
+          set -euo pipefail
+          docker run -d --name gate -p 2222:2222 -p 2223:2223 \
+            -e DECISION_URL=http://127.0.0.1:9/gate -e DECISION_AUTH=token -e DECISION_TOKEN=ci \
+            -e HOST_KEY_GENERATE=true -e PUBLIC_HOST=ssh.example.com ssh-gate:ci
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:2223/health && break; sleep 1; done
+          ssh-keyscan -p 2222 -t ed25519 127.0.0.1 | grep -q ssh-ed25519
+          ssh-keygen -t ed25519 -N '' -q -f "$RUNNER_TEMP/k"
+          set +e
+          out=$(ssh -F /dev/null -p 2222 -i "$RUNNER_TEMP/k" -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes \
+            north@127.0.0.1 true 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          test "$rc" -eq 255
+          echo "$out" | grep -q 'Permission denied'
+          docker logs gate
+          docker logs gate | grep -q 'host key ssh-ed25519 SHA256:'
+
+  # The chart: lint, schema, the refusals, the generated key, and an install
+  # on kind that serves SSH and keeps its host key across an upgrade.
+  chart:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CHART: charts/ssh-gate
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install . pyyaml
+      - name: Lint and schema
+        run: |
+          set -euo pipefail
+          oidc=(--set decision.url=http://decide:8080/gate --set oidc.issuer=https://id.example.com/realms/x --set oidc.clientSecret=s)
+          token=(--set decision.url=https://decide.example.com/gate --set decision.auth=token
+                 --set token.existingSecret=gate-token --set hostKey.existingSecret=gate-key
+                 --set decision.caSecret=decide-ca --set networkPolicy.enabled=true --set service.type=ClusterIP)
+          helm lint --strict "$CHART" "${oidc[@]}"
+          helm lint --strict "$CHART" "${token[@]}"
+          for args in "${oidc[*]}" "${token[*]}"; do
+            helm template gate "$CHART" $args \
+              | docker run -i --rm ghcr.io/yannh/kubeconform:latest-alpine -strict -summary
+          done
+      - name: Refuses to render without a decision service or its credential
+        run: |
+          set -euo pipefail
+          refuses() {
+            if helm template gate "$CHART" "$@" >/dev/null 2>&1; then echo "rendered with: $*"; exit 1; fi
+          }
+          refuses
+          refuses --set decision.url=http://d
+          refuses --set decision.url=http://d --set decision.auth=token
+          refuses --set decision.url=http://d --set decision.auth=token --set token.value=t \
+            --set hostKey.generate=false
+          refuses --set decision.url=http://d --set decision.auth=magic
+      - name: The generated host key loads
+        run: |
+          set -euo pipefail
+          helm template gate "$CHART" --set decision.url=http://d --set decision.auth=token \
+            --set token.value=t --show-only templates/hostkey-secret.yaml > "$RUNNER_TEMP/hk.yaml"
+          python - "$RUNNER_TEMP/hk.yaml" <<'EOF'
+          import base64, sys, asyncssh, yaml
+          doc = yaml.safe_load(open(sys.argv[1]))
+          key = asyncssh.import_private_key(base64.b64decode(doc['data']['ssh_host_ed25519_key']))
+          assert key.get_algorithm() == 'ssh-ed25519', key.get_algorithm()
+          print('generated host key loads:', key.get_algorithm())
+          EOF
+      - uses: helm/kind-action@v1
+      - name: Install on kind
+        run: |
+          set -euo pipefail
+          docker build -t ssh-gate:ci .
+          kind load docker-image ssh-gate:ci --name chart-testing
+          values=(--set image.repository=ssh-gate --set image.tag=ci --set image.pullPolicy=Never
+                  --set service.type=ClusterIP --set replicaCount=2
+                  --set decision.url=http://127.0.0.1:9/gate --set decision.auth=token --set token.value=ci)
+          helm install gate "$CHART" "${values[@]}" --wait --timeout 3m
+          key() { kubectl get secret gate-ssh-gate-host-key -o jsonpath='{.data.ssh_host_ed25519_key}'; }
+          before=$(key)
+          helm upgrade gate "$CHART" "${values[@]}" --wait --timeout 3m
+          test "$before" = "$(key)" || { echo 'the host key changed on upgrade'; exit 1; }
+          kubectl port-forward svc/gate-ssh-gate 2222:22 >/dev/null 2>&1 &
+          for i in $(seq 20); do ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | grep -q ssh-ed25519 && break; sleep 1; done
+          served=$(ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | ssh-keygen -lf - | awk '{print $2}')
+          echo "$before" | base64 -d > "$RUNNER_TEMP/host_key"
+          chmod 600 "$RUNNER_TEMP/host_key"
+          mounted=$(python -c "import asyncssh,sys; k=asyncssh.read_private_key(sys.argv[1]); print(k.export_public_key('openssh').decode())" "$RUNNER_TEMP/host_key" | ssh-keygen -lf - | awk '{print $2}')
+          echo "served $served, secret $mounted"
+          test -n "$served" && test "$served" = "$mounted"
+      - name: Pod state on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide || true
+          kubectl describe pods || true
+          kubectl logs -l app.kubernetes.io/name=ssh-gate --tail=100 || true
